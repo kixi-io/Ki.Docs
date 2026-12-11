@@ -7,6 +7,7 @@ nav_order: 11
 
 **Status:** Design accepted 2026-10-21 (the decisions of section 8 are Dan's). Implementation starts with TB1 (section 7); nothing is built yet.
 **Date:** 2026-10-21
+**Revised:** 2026-12-11, for the molecule data model as built in Ki.Sci (5.2, 5.4, 6, 7 and decision 8.1): one `Molecule`, always a structure; `Formula` for a chemical without one; our own cheminformatics in Ki.Sci, so Ki.Chem.Ext and its CDK dependency are retired.
 **Scope:** An extension mechanism in Ki.Core that lets a library add value types, functions, units and constants to KD, KS, Boa, KQ and RevDB at once, and five libraries built on it: Ki.Math, Ki.Sci, Ki.Physics, Ki.Chem, Ki.Bio. Replaces `io.kixi.labnexus.lab` in LabNexus.
 **Reads with:** RevDB-Design-v0.7.md (3.1, 4, 5.4, 5.5, 7.4), Ki.Core `io.kixi.lang` (the embedded-language registry this copies), Ki.KS `KSMembers`.
 
@@ -154,10 +155,16 @@ The models of matter that Physics, Chem and Bio all read, with the extension poi
 
 - `Element`: the periodic table (number, symbol, name, standard atomic weight with its interval where IUPAC gives one, group, period, block); literal `.element(Na)`; orders by atomic number; `Elements.bySymbol`, `.byNumber`. LabNexus's `Element.kt` is the seed.
 - `Isotope`: `Element` plus mass number and exact mass; `.isotope(13C)`.
-- `Formula`: an empirical or molecular formula (`C6H12O6`) as an ordered map of element to count, with mass, `times(n)`, Hill-order formatting; literal `.formula(C6H12O6)`. LabNexus's formula parsing in `Molecule.kt` is the seed.
-- `Molecule`: a structure: atoms (element, charge, isotope, aromatic flag, hydrogen count), bonds (order, stereo), read from and written to SMILES; `formula`, `mass` (average and monoisotopic), `atomCount`, `rings`, canonical SMILES for equality; literal `.smiles("CCO")`. InChI: `.inchi("InChI=1S/…")` is a value with a validated layer structure and a derived InChIKey *when the InChI library is present* (5.4, Ki.Chem.Ext); without it, the InChI string is stored and compared as text, and the key is `nil`. Equality of two molecules is canonical-SMILES equality; InChI equality is text equality.
+- `Formula`: an empirical or molecular formula (`C6H12O6`) as an ordered map of element to count and a net charge, with mass, `times(n)`, Hill-order formatting; literal `.formula(C6H12O6)`. It is the type for a chemical without a structure: a formula from mass spectrometry, an elemental analysis, `CuSO4·5H2O`. Equality, ordering, the literal and the stored form are the Hill text; a formula read from text also keeps that text (`written`, in Kotlin) so it can be shown as a chemist wrote it (`NaCl`, not `ClNa`).
+- `Molecule`: a structure, always: atoms (element, charge, isotope, aromatic flag, hydrogen count, atom class), bonds (order) and stereochemistry (tetrahedral centers, double bonds), read from and written to SMILES; `formula`, `mass` (average and monoisotopic), `atomCount`, `ringCount`, `name`; literal `.smiles("CCO")`. Equality of two molecules is canonical-SMILES equality, which is also the stored form and the sort key.
+  - **Immutable.** A molecule is a hash key, an index key and a sort key, so it never changes. Its atoms, bonds and stereo elements are a public read-only view in the order the canonical SMILES writes the atoms, so equal molecules have identical lists however each was written.
+  - **`MoleculeBuilder`** is the mutable form, and is not a `Molecule`: `buildMolecule { }`, `m.edit { }` and `m.toBuilder()` work on a copy, and `build()` accepts exactly what the SMILES reader accepts. `m1 + m2` puts two molecules together as disconnected components.
+  - **One instance per molecule in use.** The factories (parsing, `build()`, RevDB's decoding) keep the molecules in use in a pool by canonical SMILES, held weakly, so what a molecule derives is computed once.
+  - **Geometry is a separate value** (a hand-adjusted 2D layout, 3D conformers), tied to the molecule through its canonical atom order; it comes with the renderer.
+- `CommonCompounds`: the lab's common names (Tris, HEPES, EDTA, glucose, sodium chloride), each with its structure and its formula as a lab writes it. `Molecule.named("Tris")`, and `m.name` for a molecule that is in the table. A compound's own name belongs in its document, not in the value.
+- `InChI`: `.inchi("InChI=1S/…")` is a value with a validated layer structure, stored and compared as text. Ki.Sci does not compute InChIs or InChIKeys yet; generation is planned in Ki.Sci itself (5.4).
 - **Extension points** (what makes Sci the base): `Molecule` and `Element` carry an open `annotations: Map<NSID, Any?>` that other bags fill (Chem: reactivity classes; Bio: residue names), and `Molecule` has a `kind` (`small`, `polymer`, `biopolymer`) that Bio's types set. A domain bag adds *members* to Sci's types through its own `members(value)` for values it recognizes (the registry asks every loaded bag, in `requires` order, so Bio can answer `mol.residues` for a peptide Sci cannot). A domain bag never redefines Sci's encoding.
-- Functions: `element(x)`, `formula(x)`, `molecule(x)`, `mass(x)`.
+- Functions: `element(x)`, `isotope(x)`, `formula(x)`, `molecule(x)`, `smiles(x)`, `mass(x)`. One rule for text: **it is a formula or a common name, in every function**; SMILES always says so, with the literal `.smiles("CCO")` or `smiles(text)`. Each function returns what its name says: `formula(x)` a Formula (from a formula, or else a common name), `molecule(x)` a Molecule (from a common name), `smiles(x)` a Molecule (from SMILES). So `mass("CCO")` is C2O's mass and ethanol is `mass(smiles("CCO"))` or `mass("ethanol")`; `molecule("NaCl")` is refused, because a formula has no structure, and says to write `formula("NaCl")`.
 - Units: none beyond Ki.Core's (`Da`, `mol` and the SI set are already there).
 - Constants: `avogadro`, `electronMass`, `protonMass`, `neutronMass`, `boltzmann`, `planck`, `speedOfLight`, `gasConstant`, `faraday`, `elementaryCharge` (CODATA 2022, as quantities).
 
@@ -178,7 +185,7 @@ Reactions and solutions, over Sci's molecules.
 - `Solution`: a solute (molecule or formula) at a concentration in a solvent, with `dilute(to)`, `volumeFor(amount)`, `massFor(volume)`; the solution-preparation half of LabNexus's `LabKit`.
 - `pKa`, `pH` helpers as functions, not types.
 - Functions: the `LabKit` set (molar mass, moles from mass, dilution, mix), named as they are in RevGrid today so formulas keep working.
-- **Ki.Chem.Ext** (optional, separate artifact `Ki.Chem-Ext-JVM`): the cheminformatics bag that depends on CDK (or RDKit through JNI): substructure and similarity search, depiction, InChI generation (`inchiOf(molecule)`, InChIKey), property prediction. It registers no new types; it adds functions and members to Sci's `Molecule` through the extension point. Nothing in LabNexus depends on it; when it is on the classpath, `mol.inchiKey` stops being `nil` and `substructure(a, b)` exists.
+- **Ki.Chem.Ext is retired** (2026-12-09 and 10). There is no separate cheminformatics bag and no CDK dependency: perception (rings, aromaticity, stereo, CIP), 2D layout, and later substructure and similarity search, 3D geometry and InChI generation are facts about a molecule, so they live with it in Ki.Sci, written in Kotlin and MIT-licensed like the rest. Drawing is Ki.Viz, a library that depends on Ki.Sci and is not a bag.
 
 ### 5.5 Ki.Bio (`ki.bio`)
 
@@ -197,7 +204,7 @@ Reactions and solutions, over Sci's molecules.
 | Today (LabNexus) | Goes to |
 |---|---|
 | `Element.kt`, `Elements` | Ki.Sci `Element` |
-| `Molecule.kt` (formula-based), `CommonCompounds` | Ki.Sci `Formula` and `Molecule`; `CommonCompounds` becomes a Chem constant table |
+| `Molecule.kt` (formula-based), `CommonCompounds` | Done 2026-12-11. Formula text is a Ki.Sci `Formula`; a common name is a Ki.Sci `Molecule`, through Ki.Sci's `CommonCompounds`, which gained structures. LabNexus's own `Molecule` class is removed, with no alias left behind |
 | `Sequence.kt`, `SeqKind`, `GeneticCode` | Ki.Bio `Sequence`, alphabets, `CodonTable` |
 | `Reaction.kt` | Ki.Chem `Reaction` |
 | `Fit.kt`, `FitRangeError` | Ki.Math `Fit`, `Interval` |
@@ -215,7 +222,7 @@ LabNexus keeps nothing of `lab` except, for one release, type aliases marked dep
 | TB1 | The contract in Ki.Core (`io.kixi.types`), `Type.Ext`, KD literal dispatch and `ExtLiteral`, KDS resolution; RevDB `T_EXT` with text, opaque values, `KIND_EXT` index keys, KQ members and functions from the registry; KS members, `is`, `use ki.<bag>`; tests with a sample bag inside each repo's tests | |
 | TB2 | Ki.Math and Ki.Sci, from the LabNexus seeds; the corpus round-trip test over their sample values | TB1 |
 | TB3 | Ki.Bio; LabNexus switches `lab` to the bags; RevGrid formulas and the KS examples use `use ki.bio` | TB2 |
-| TB4 | Ki.Chem (and the decision on Ki.Chem.Ext) | TB2 |
+| TB4 | Ki.Chem (Ki.Chem.Ext is retired: 5.4) | TB2 |
 | TB5 | Ki.Physics | TB2 |
 | TB6 | Boa imports | TB1, when Boa is next touched |
 
@@ -225,7 +232,7 @@ TB1 is the one that touches public surfaces in Ki.Core, Ki.KD, Ki.KS and RevDB a
 
 ## 8. Decisions (2026-10-21)
 
-1. **Cheminformatics.** CDK (Java, LGPL) is accepted as the dependency of the optional `Ki.Chem.Ext` artifact. Ki.Sci parses SMILES natively and treats InChI as a validated text value; with Ki.Chem.Ext on the classpath, `mol.inchiKey` is computed and substructure and similarity search exist. CDK 2.11 modules only (core, interfaces, data, standard, smiles, valency, fingerprint, isomorphism, inchi with `jna-inchi` natives per shipped platform), never `cdk-bundle`.
+1. **Cheminformatics.** *Superseded 2026-12-09: we build our own, in Kotlin, in Ki.Sci, and depend on neither CDK nor RDKit (5.4). As decided on 2026-10-21:* CDK (Java, LGPL) is accepted as the dependency of the optional `Ki.Chem.Ext` artifact. Ki.Sci parses SMILES natively and treats InChI as a validated text value; with Ki.Chem.Ext on the classpath, `mol.inchiKey` is computed and substructure and similarity search exist. CDK 2.11 modules only (core, interfaces, data, standard, smiles, valency, fingerprint, isomorphism, inchi with `jna-inchi` natives per shipped platform), never `cdk-bundle`.
 2. **`Measure`** lives in Ki.Core, with its literal, as planned for RevDB v1.1; Ki.Math holds the statistics over it. This document's Ki.Math section is read with that change.
 3. **The import name is `use ki.bio`** (and `import ki.bio` in Boa): the `ki.` prefix is kept.
 4. **This document lives in Ki.Docs** (`docs/ki-type-bags.md`), with a copy in the RevDB project docs; the RevDB design will carry a short storage section (5.x) that references it when TB1 is built.
